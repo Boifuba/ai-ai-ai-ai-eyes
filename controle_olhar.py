@@ -20,6 +20,7 @@ import mouse
 from calibracao import calibrar
 from alvos import Ima
 from fixacao import TravaFixacao
+from grade import Grade
 from olhar import VERSAO_FEATURES, MapaTela, RastreadorOlhar, SuavizaFeatures
 from piscadas import DetectorPiscadas
 from registro import Registro
@@ -86,6 +87,8 @@ class App:
         self.sem_rosto_desde = None
         self.humano_ate = 0.0        # stand-by enquanto alguem usa o mouse de verdade
         self.cabeca_fora = False     # stand-by: cabeca longe da posicao em que calibrou
+        # modo "grade": mira por quadrados com zoom (o mouse nao segue o olho). modo "cursor": segue o olho.
+        self.grade = Grade(self.largura, self.altura) if self.cfg.get("modo", "grade") == "grade" else None
         self.calib = None            # (amostras, alvos, ear, ruido) da ultima calibracao
         self.uso = []                # [(medidas do olho, centro do botao)] aprendidos nos cliques
         self.feat_hist = deque(maxlen=90)
@@ -218,8 +221,42 @@ class App:
         return self.cursor
 
     # ---------- laco principal ----------
+    def tratar_eventos_grade(self, ev, t):
+        """Modo grade: o mouse nao segue o olho; as piscadas abrem, ampliam e clicam. True = evento tratado."""
+        g = self.grade
+        if ev == "pausa" and g.aberta:
+            g.fechar()
+            self.evento("[grade] cancelada")
+            self.bipe(400, 200)
+            return True
+        if not ev.startswith("clique_") or self.em_standby(t):
+            return ev == "fechou"  # cursor nao e congelado/movido no modo grade
+        if not g.aberta:
+            g.abrir()
+            self.evento("[grade] aberta")
+            self.bipe(900, 80)
+            return True
+        nivel = g.nivel
+        pos = g.escolher()
+        if pos is None:
+            self.evento(f"[grade] ampliou (etapa {nivel} -> {g.nivel})")
+            self.bipe(1000, 80)
+            return True
+        g.fechar()
+        time.sleep(0.15)  # deixa a janela da grade sumir antes de clicar
+        x, y = int(pos[0]), int(pos[1])
+        {"clique_esquerdo": mouse.clique_esquerdo,
+         "clique_direito": mouse.clique_direito,
+         "clique_duplo": mouse.clique_duplo}[ev](x, y)
+        self.cursor = (x, y)
+        self.evento(f"[grade] {ev} em {x},{y}")
+        self.bipe(1300, 120)
+        return True
+
     def tratar_eventos(self, eventos, t):
         for ev in eventos:
+            if self.grade is not None and self.tratar_eventos_grade(ev, t):
+                continue
             if ev == "fechou" and self.congelado_em is None and not self.em_standby(t):
                 self.congelado_em = self.posicao_antes(0.2, t)
                 antes = [f for ti, f in self.feat_hist if t - 0.7 <= ti <= t - 0.15]
@@ -292,6 +329,8 @@ class App:
                 self.bipe(1000, 120)
 
     def atualizar_cursor(self, medida, t):
+        if self.grade is not None:
+            return  # no modo grade o cursor nao segue o olho
         d = self.detector
         if self.em_standby(t) or d.em_sequencia or t < self.congelado_ate:
             return
@@ -346,6 +385,8 @@ class App:
             txt, cor = "STAND-BY: mouse em uso", (0, 200, 255)
         elif self.detector.fechado:
             txt, cor = "olhos fechados...", (255, 200, 0)
+        elif self.grade is not None:
+            txt, cor = "ATIVO: pisque devagar p/ grade", (0, 220, 0)
         else:
             txt, cor = "ATIVO", (0, 220, 0)
         cv2.rectangle(img, (0, 0), (320, 26), (0, 0, 0), -1)
@@ -411,6 +452,11 @@ class App:
             self.tratar_eventos(eventos, t)
             if medida is not None:
                 self.atualizar_cursor(medida, t)
+            if self.grade is not None and self.grade.aberta:
+                if self.em_standby(t):
+                    self.grade.fechar()
+                else:
+                    self.grade.atualizar((self.q["olhar_x"], self.q["olhar_y"]) if medida is not None else None)
             self.mostrar_status(medida)
             if self.registro:
                 d = self.detector
