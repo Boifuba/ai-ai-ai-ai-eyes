@@ -41,9 +41,9 @@ salvar_ico(icone_alvo(), os.path.join(PASTA, "calibrar.ico"))
 
 ps = rf'''
 $desk = [Environment]::GetFolderPath('Desktop')
-Remove-Item "$desk\Controle pelo Olhar.lnk" -ErrorAction SilentlyContinue
+Remove-Item "$desk\Controle pelo Olhar.lnk", "$desk\Olhar - Rodar.lnk", "$desk\Olhar - Calibrar.lnk" -ErrorAction SilentlyContinue
 $w = New-Object -ComObject WScript.Shell
-foreach ($a in @(@("Olhar - Rodar", "", "rodar.ico"), @("Olhar - Calibrar", "--calibrar", "calibrar.ico"))) {{
+foreach ($a in @(@("Olhar", "", "rodar.ico"), @("Olhar - Refazer calibracao", "--calibrar", "calibrar.ico"))) {{
   $s = $w.CreateShortcut("$desk\$($a[0]).lnk")
   $s.TargetPath = "{PASTA}\iniciar.bat"
   $s.Arguments = $a[1]

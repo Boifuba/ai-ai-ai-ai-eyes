@@ -15,7 +15,7 @@ import numpy as np
 
 COLUNAS = [
     "t", "fps", "rosto", "ear", "limite_fechado", "olho_fechado", "piscadas_pendentes",
-    "pausado", "sem_olhos", "mouse_humano", "congelado", "em_sequencia",
+    "pausado", "sem_olhos", "desvio_cabeca", "mouse_humano", "congelado", "em_sequencia",
     "olhar_x", "olhar_y", "trava_x", "trava_y", "cursor_x", "cursor_y", "raio", "salto", "ima",
     "f_h", "f_v", "f_ear", "f_nx", "f_ny", "f_yaw", "f_pitch",
 ]

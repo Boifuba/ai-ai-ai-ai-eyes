@@ -90,17 +90,20 @@ class RastreadorOlhar:
         return Medida(features, ear), p
 
 
-VERSAO_FEATURES = 2
+VERSAO_FEATURES = 3
+
+# Escala minima de cada medida (h, v, abertura, posicao x/y do rosto, giro, inclinacao).
+# Sem isso, uma medida que quase nao variou na calibracao (a cabeca, que ficou parada)
+# vira um numero gigante no uso ao menor movimento, e o cursor dispara para as bordas.
+ESCALA_MINIMA = np.array([0.01, 0.01, 0.01, 0.02, 0.02, 0.05, 0.05])
+LIMITE_NORMALIZADO = 2.5
+CABECA = slice(3, 7)
 
 
 def _expandir(f):
-    """Olhar em 2o grau + termos lineares de palpebra, posicao e giro da cabeca.
-
-    Poucos termos de proposito: a calibracao tem so 13 pontos, e modelo grande demais
-    decora os pontos e erra no meio deles.
-    """
+    """Olhar em 2o grau + palpebra + giro da cabeca (linear). Testado com os dados reais gravados."""
     h, v, e, nx, ny, yaw, pitch = f
-    return np.array([1.0, h, v, h * h, v * v, h * v, e, v * e, nx, ny, yaw, pitch, h * yaw, v * pitch])
+    return np.array([1.0, h, v, h * h, v * v, h * v, e, v * e, yaw, pitch])
 
 
 class SuavizaFeatures:
@@ -132,12 +135,18 @@ class MapaTela:
         return self.coef_x is not None
 
     def _norm(self, f):
-        return (np.asarray(f) - self.media) / self.escala
+        n = (np.asarray(f) - self.media) / self.escala
+        return np.clip(n, -LIMITE_NORMALIZADO, LIMITE_NORMALIZADO)
+
+    def desvio_cabeca(self, f):
+        """Quanto a cabeca saiu da posicao da calibracao (em unidades de escala; > ~3 = saiu)."""
+        n = (np.asarray(f) - self.media) / self.escala
+        return float(np.max(np.abs(n[CABECA])))
 
     def ajustar(self, amostras, alvos, ridge=0.5):
         F = np.array(amostras)
         self.media = F.mean(axis=0)
-        self.escala = F.std(axis=0) + 1e-6
+        self.escala = np.maximum(F.std(axis=0), ESCALA_MINIMA)
         X = np.array([_expandir(self._norm(f)) for f in F])
         T = np.array(alvos, dtype=float)
         A = X.T @ X + ridge * np.eye(X.shape[1])

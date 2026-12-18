@@ -14,6 +14,7 @@ from collections import deque
 # Sem isso o OpenCV trava ao abrir algumas webcams (ex.: ASUS HD) no Windows.
 os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
 import cv2
+import numpy as np
 
 import mouse
 from calibracao import calibrar
@@ -33,6 +34,19 @@ JANELA_STATUS = "Controle pelo olhar"
 def carregar_config():
     with open(ARQ_CONFIG, encoding="utf-8") as f:
         return json.load(f)
+
+
+def salvar_calibracao(mapa, ear_aberto, ruido_px, tela, amostras=None, alvos=None, uso=None):
+    """Guarda a calibracao E as amostras brutas: assim ela sobrevive a qualquer mudanca no programa."""
+    d = {"versao": VERSAO_FEATURES, "mapa": mapa.para_dict(), "ear_aberto": float(ear_aberto),
+         "ruido_px": float(ruido_px), "tela": list(tela)}
+    if amostras is not None:
+        d["amostras"] = [list(map(float, a)) for a in amostras]
+        d["alvos"] = [list(map(float, a)) for a in alvos]
+    if uso:
+        d["uso"] = [[list(map(float, f)), list(map(float, a))] for f, a in uso]
+    with open(ARQ_CALIB, "w", encoding="utf-8") as f:
+        json.dump(d, f)
 
 
 class App:
@@ -71,6 +85,12 @@ class App:
         self.sem_olhos = False       # stand-by automatico: rosto/olhos sumiram
         self.sem_rosto_desde = None
         self.humano_ate = 0.0        # stand-by enquanto alguem usa o mouse de verdade
+        self.cabeca_fora = False     # stand-by: cabeca longe da posicao em que calibrou
+        self.calib = None            # (amostras, alvos, ear, ruido) da ultima calibracao
+        self.uso = []                # [(medidas do olho, centro do botao)] aprendidos nos cliques
+        self.feat_hist = deque(maxlen=90)
+        self.feat_antes = None
+        self.alvo_antes = None
 
     # ---------- utilidades ----------
     def evento(self, *partes):
@@ -120,9 +140,12 @@ class App:
             self.evento(f"[calibracao] erro {dd['erro_loo_px']:.0f}px, tremor {dd['ruido_px']:.0f}px, "
                         f"conferencia erro {dd['erro_validacao_px']:.0f}px tremor {dd['tremor_validacao_px']:.0f}px, "
                         f"olho aberto {dd['ear_aberto']:.3f}")
-        with open(ARQ_CALIB, "w", encoding="utf-8") as f:
-            json.dump({"versao": VERSAO_FEATURES, "mapa": mapa.para_dict(), "ear_aberto": ear_aberto,
-                       "ruido_px": mapa.ruido_px, "tela": [self.largura, self.altura]}, f)
+        dados = getattr(mapa, "dados", None) or {}
+        self.uso = []  # calibracao nova: comeca do zero
+        if dados.get("amostras"):
+            self.calib = (dados["amostras"], dados["alvos"], ear_aberto, mapa.ruido_px)
+        salvar_calibracao(mapa, ear_aberto, mapa.ruido_px, (self.largura, self.altura),
+                          dados.get("amostras"), dados.get("alvos"))
 
     def ajustar_raio(self, ruido_px):
         """O raio da trava acompanha o tremor medido: um pouco maior que ele, para o tremor nao 'escapar'."""
@@ -137,16 +160,55 @@ class App:
         try:
             with open(ARQ_CALIB, encoding="utf-8") as f:
                 d = json.load(f)
-            if d.get("tela") != [self.largura, self.altura] or d.get("versao") != VERSAO_FEATURES:
+            mesma_tela = d.get("tela") == [self.largura, self.altura]
+            if d.get("versao") == VERSAO_FEATURES and mesma_tela:
+                self.mapa = MapaTela.de_dict(d["mapa"])
+            elif d.get("amostras"):
+                # O programa mudou (ou a tela): refaz as contas com as amostras salvas, sem pedir calibracao
+                sx = self.largura / d["tela"][0]
+                sy = self.altura / d["tela"][1]
+                alvos = [(a[0] * sx, a[1] * sy) for a in d["alvos"]]
+                self.mapa = MapaTela()
+                self.mapa.ajustar(d["amostras"], alvos)
+                salvar_calibracao(self.mapa, d["ear_aberto"], d.get("ruido_px", 100.0),
+                                  (self.largura, self.altura), d["amostras"], alvos)
+                self.evento("[inicio] calibracao recalculada a partir das amostras salvas")
+            else:
                 return False
-            self.mapa = MapaTela.de_dict(d["mapa"])
             self.detector = DetectorPiscadas(self.cfg, d["ear_aberto"])
+            if d.get("amostras"):
+                self.calib = (d["amostras"], d["alvos"], d["ear_aberto"], d.get("ruido_px", 100.0))
+                self.uso = [(f, a) for f, a in d.get("uso", [])]
+                if self.uso:
+                    self.reaprender()
             self.ajustar_raio(d.get("ruido_px", 100.0))
             self.evento("[inicio] calibracao anterior carregada")
             return True
         except Exception as e:
             self.evento("[inicio] calibracao salva invalida:", e)
             return False
+
+    # ---------- aprender com o uso (sem precisar calibrar de novo) ----------
+    def aprender(self, features, alvo):
+        """Clique num botao = a pessoa estava olhando para ele. Vira amostra nova de calibracao."""
+        if self.calib is None or not self.cfg.get("aprender_com_cliques", True):
+            return
+        self.uso.append((list(map(float, features)), [float(alvo[0]), float(alvo[1])]))
+        self.uso = self.uso[-self.cfg.get("aprender_max_cliques", 40):]
+        self.reaprender()
+        amostras, alvos, ear, ruido = self.calib
+        salvar_calibracao(self.mapa, ear, ruido, (self.largura, self.altura), amostras, alvos, self.uso)
+
+    def reaprender(self):
+        amostras, alvos, ear, ruido = self.calib
+        peso = self.cfg.get("aprender_peso_clique", 15)  # cada clique vale por ~meio segundo de calibracao
+        F = list(amostras) + [f for f, _ in self.uso for _ in range(peso)]
+        T = list(alvos) + [a for _, a in self.uso for _ in range(peso)]
+        novo = MapaTela()
+        novo.ajustar(F, T)
+        novo.ruido_px = ruido
+        self.mapa = novo
+        self.evento(f"[aprender] calibracao ajustada com {len(self.uso)} clique(s) do uso")
 
     def posicao_antes(self, segundos, t):
         """Onde o cursor estava 'segundos' atras (antes do olho comecar a fechar)."""
@@ -160,6 +222,9 @@ class App:
         for ev in eventos:
             if ev == "fechou" and self.congelado_em is None and not self.em_standby(t):
                 self.congelado_em = self.posicao_antes(0.2, t)
+                antes = [f for ti, f in self.feat_hist if t - 0.7 <= ti <= t - 0.15]
+                self.feat_antes = np.median(np.array(antes), axis=0) if len(antes) >= 4 else None
+                self.alvo_antes = self.alvo_atual
                 mouse.mover(*self.congelado_em)
                 self.cursor = self.congelado_em
             elif ev == "abriu":
@@ -182,11 +247,14 @@ class App:
                  "clique_direito": mouse.clique_direito,
                  "clique_duplo": mouse.clique_duplo}[ev](x, y)
                 self.evento(f"[{ev}] em {x},{y}")
+                if self.alvo_antes is not None and self.feat_antes is not None:
+                    r = self.alvo_antes
+                    self.aprender(self.feat_antes, ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2))
                 self.congelado_ate = t + 0.35
 
     def em_standby(self, t):
         """Stand-by = nao mexe nem clica o mouse."""
-        return self.pausado or self.sem_olhos or t < self.humano_ate
+        return self.pausado or self.sem_olhos or self.cabeca_fora or t < self.humano_ate
 
     def verificar_mouse_de_verdade(self, t):
         """Se alguem mexer no mouse/touchpad, o programa solta o cursor por alguns segundos."""
@@ -272,6 +340,8 @@ class App:
             txt, cor = "STAND-BY: olhos nao encontrados", (0, 0, 255)
         elif self.pausado:
             txt, cor = "STAND-BY (feche olhos 2s p/ voltar)", (0, 200, 255)
+        elif self.cabeca_fora:
+            txt, cor = "STAND-BY: volte a cabeca p/ posicao", (0, 120, 255)
         elif t < self.humano_ate:
             txt, cor = "STAND-BY: mouse em uso", (0, 200, 255)
         elif self.detector.fechado:
@@ -318,8 +388,17 @@ class App:
             self.t_quadro_ant = t
             if medida is not None:
                 # onde o olhar esta, calculado SEMPRE (mesmo em stand-by), para os dados
-                px, py = self.mapa.prever(self.suaviza(medida.features))
                 f = medida.features
+                px, py = self.mapa.prever(self.suaviza(f))
+                self.feat_hist.append((t, f))
+                desvio = self.mapa.desvio_cabeca(f)
+                fora = desvio > self.cfg.get("cabeca_limite", 3.0)
+                if fora != self.cabeca_fora:
+                    self.cabeca_fora = fora
+                    self.evento("[stand-by] cabeca fora da posicao da calibracao" if fora else "[stand-by] cabeca de volta")
+                    self.trava.reset()
+                    self.suaviza.reset()
+                self.q["desvio_cabeca"] = desvio
                 self.q.update(ear=medida.ear, olhar_x=min(max(px, 0), self.largura - 1),
                               olhar_y=min(max(py, 0), self.altura - 1),
                               f_h=f[0], f_v=f[1], f_ear=f[2], f_nx=f[3], f_ny=f[4], f_yaw=f[5], f_pitch=f[6])
@@ -357,7 +436,12 @@ class App:
 
 
 if __name__ == "__main__":
+    import ctypes
     import traceback
+    # So uma copia aberta por vez (duas copias brigariam pelo mouse e pela camera)
+    _trava = ctypes.windll.kernel32.CreateMutexW(None, False, "ControlePeloOlhar_UmaCopia")
+    if ctypes.windll.kernel32.GetLastError() == 183:
+        sys.exit("O controle pelo olhar ja esta aberto.")
     app = App()
     try:
         app.rodar()

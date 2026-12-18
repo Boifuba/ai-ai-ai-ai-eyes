@@ -24,6 +24,10 @@
   "fixacao_fator_tremor": 1.4,
   "fixacao_raio_max_px": 320,
   "registrar_olhar": true,
+  "cabeca_limite": 6.0,
+  "aprender_com_cliques": true,
+  "aprender_peso_clique": 15,
+  "aprender_max_cliques": 40,
   "ima_nos_botoes": true,
   "ima_distancia_px": 70,
 
