@@ -1,0 +1,8 @@
+# ambiente Python (recriado pelo iniciar.bat)
+.venv/
+__pycache__/
+*.pyc
+
+# dados pessoais de quem usa: calibracao e registros do olhar (o repositorio e publico)
+calibracao.json
+registros/

@@ -1,0 +1,32 @@
+{
+  "camera": 0,
+  "camera_largura": 1280,
+  "camera_altura": 720,
+
+  "piscada_minima_s": 0.35,
+  "piscada_maxima_s": 1.2,
+  "janela_entre_piscadas_s": 0.8,
+  "duas_piscadas": "direito",
+  "pausar_fechando_olhos_s": 2.0,
+  "recalibrar_fechando_olhos_s": 0,
+  "standby_sem_olhos_s": 1.0,
+  "mouse_de_verdade_pausa_s": 4.0,
+
+  "olho_fechado_proporcao": 0.55,
+  "olho_aberto_proporcao": 0.72,
+
+  "suavizacao_min_cutoff": 0.6,
+  "suavizacao_beta": 0.004,
+  "zona_morta_px": 35,
+  "quadros_media": 5,
+  "fixacao_raio_px": 110,
+  "fixacao_quadros_para_sair": 4,
+  "fixacao_fator_tremor": 1.4,
+  "fixacao_raio_max_px": 320,
+  "registrar_olhar": true,
+  "ima_nos_botoes": true,
+  "ima_distancia_px": 70,
+
+  "sons": true,
+  "mostrar_camera": true
+}
